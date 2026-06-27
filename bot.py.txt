@@ -1,0 +1,162 @@
+import telebot
+from telebot import types
+import random
+
+# ТОКЕН ВАШЕГО БОТА И ВАШ ID АДМИНИСТРАТОРА
+API_TOKEN = '8728576010:AAGz5nbZbbabOWBNLj6dSJ4URDQzsYsSOs4'
+ADMIN_ID = 893835007
+
+# Ваш анонимный кошелек TON
+MY_CRYPTO_WALLET = "UQAaXAhBU9THaBTiUhCKRaLPegRsHMNHdQqx2Ss8cYXCPkxw"
+
+# Бот работает напрямую без прокси
+bot = telebot.TeleBot(API_TOKEN)
+user_states = {}
+admin_temp_delivery = {}
+
+# НАЛИЧИЕ ТОВАРОВ: СБРОШЕНО НА 5 ШТУК ДЛЯ ВАШИХ ТЕСТОВ
+PRODUCTS = {
+    "p1": {"name": "HIMKA Maychehovski 2G", "price": 1800, "stock": 5},
+    "p2": {"name": "HIMKA 2GARIN 2G", "price": 1800, "stock": 5},
+    "p3": {"name": "HIMKA OBUH 2G", "price": 1800, "stock": 5}
+}
+
+def get_main_menu():
+    markup = types.ReplyKeyboardMarkup(resize_keyboard=True)
+    markup.row(types.KeyboardButton("🌿 Каталог товаров"), types.KeyboardButton("👤 Профиль"))
+    markup.row(types.KeyboardButton("⭐ Отзывы клиентов"), types.KeyboardButton("💬 Служба поддержки"))
+    return markup
+
+def get_cancel_keyboard():
+    markup = types.ReplyKeyboardMarkup(resize_keyboard=True)
+    markup.add(types.KeyboardButton("❌ Отмена"))
+    return markup
+
+@bot.message_handler(content_types=['photo'])
+def handle_admin_photo_and_text(message):
+    if message.chat.id == ADMIN_ID:
+        active_order = user_states.get("active_order_for_photo")
+        if active_order:
+            photo_id = message.photo[-1].file_id
+            caption_text = message.caption if message.caption else "Координаты и описание отправлены оператором."
+            
+            admin_temp_delivery[active_order["order_id"]] = {
+                "photo_id": photo_id,
+                "text": caption_text
+            }
+            
+            admin_markup = types.InlineKeyboardMarkup()
+            admin_markup.add(types.InlineKeyboardButton("✅ Отправить это фото и текст клиенту", callback_data=f"ok-{active_order['product_id']}-{active_order['zone']}-{active_order['client_id']}-{active_order['client_msg_id']}-{active_order['order_id']}"))
+            
+            bot.send_message(
+                ADMIN_ID, 
+                f"📸📝 **Данные для заказа #{active_order['order_id']} сформированы!**\n\nТекст подписи: _\"{caption_text}\"_\n\nНажмите кнопку ниже для отправки клиенту 👇",
+                parse_mode="Markdown",
+                reply_markup=admin_markup
+            )
+        else:
+            bot.send_message(ADMIN_ID, "⚠️ Сейчас нет активных заказов, ожидающих ручной выдачи.")
+
+@bot.message_handler(commands=['start'])
+def send_welcome_command(message):
+    bot.send_message(message.chat.id, "👋 Рады приветствовать вас!\n\nИспользуйте удобные кнопки меню ниже 👇", reply_markup=get_main_menu())
+
+@bot.message_handler(func=lambda msg: msg.text == "💬 Служба поддержки")
+def ask_support(message):
+    user_states[message.chat.id] = 'waiting_question'
+    bot.send_message(message.chat.id, "✉️ Напишите ваш вопрос оператору анонимно:", reply_markup=get_cancel_keyboard())
+
+@bot.message_handler(func=lambda msg: msg.text == "❌ Отмена")
+def cancel_support(message):
+    if message.chat.id in user_states:
+        del user_states[message.chat.id]
+    bot.send_message(message.chat.id, "Действие отменено.", reply_markup=get_main_menu())
+
+@bot.message_handler(func=lambda msg: user_states.get(msg.chat.id) == 'waiting_question')
+def forward_to_admin(message):
+    del user_states[message.chat.id]
+    bot.send_message(ADMIN_ID, f"🆘 **НОВОЕ ОБРАЩЕНИЕ В ПОДДЕРЖКУ**\nОт пользователя: ID {message.chat.id}\n\nТекст:\n{message.text}")
+    bot.send_message(message.chat.id, "✅ Ваше сообщение успешно отправлено!", reply_markup=get_main_menu())
+
+@bot.message_handler(func=lambda msg: msg.text == "🌿 Каталог товаров")
+def show_catalog(message):
+    for p_id, prod in PRODUCTS.items():
+        if prod["stock"] > 0:
+            stock_status = f"🟢 В наличии: {prod['stock']} шт."
+            markup = types.InlineKeyboardMarkup()
+            markup.add(types.InlineKeyboardButton("🗺 Выбрать район", callback_data=f"sel-{p_id}"))
+        else:
+            stock_status = "❌ Нет в наличии"
+            markup = None
+        text = f"🌿 **{prod['name']}**\n\n💰 **Цена:** {prod['price']} руб.\n📊 **Статус:** {stock_status}"
+        bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("sel-"))
+def choose_address(call):
+    product_id = call.data.split("-")[-1]
+    prod = PRODUCTS.get(product_id)
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton("📍 ВНУТРИ РАЙОНА", callback_data=f"pay-{product_id}-inside"))
+    markup.add(types.InlineKeyboardButton("📍 ОТ РАЙОНА 5 КМ", callback_data=f"pay-{product_id}-out"))
+    bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=f"🛒 **{prod['name']}** — {prod['price']} руб.\n\nВыберите район 👇", parse_mode="Markdown", reply_markup=markup)
+    bot.answer_callback_query(call.id)
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("pay-"))
+def show_payment_info(call):
+    data = call.data.split("-")
+    product_id, zone = data, data
+    prod = PRODUCTS.get(product_id)
+    order_id = random.randint(1000, 9999)
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton("🔄 Я оплатил, проверить платеж", callback_data=f"chk-{product_id}-{zone}-{order_id}"))
+    text = f"💰 **Счет заказа #{order_id}**\n\nТовар: **{prod['name']}**\nСумма: **{prod['price']} руб.**\n\n💎 Кошелек TON:\n`{MY_CRYPTO_WALLET}`\n\n⚠️ Комментарий: `ID-{order_id}`"
+    bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=text, parse_mode="Markdown", reply_markup=markup)
+    bot.answer_callback_query(call.id)
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("chk-"))
+def client_clicked_check(call):
+    try:
+        data = call.data.split("-")
+        product_id, zone, order_id = data, data, data
+        prod = PRODUCTS.get(product_id)
+        bot.answer_callback_query(call.id, "⏳ Запрос отправлен оператору.", show_alert=True)
+        user_states["active_order_for_photo"] = {"product_id": product_id, "zone": zone, "client_id": call.message.chat.id, "client_msg_id": call.message.message_id, "order_id": order_id}
+        zone_title = "ВНУТРИ РАЙОНА" if zone == "inside" else "ОТ РАЙОНА 5 КМ"
+        bot.send_message(ADMIN_ID, f"🔔 **КЛИЕНТ УВЕДОМИЛ ОБ ОПЛАТЕ #{order_id}**\n\n👤 ID {call.message.chat.id}\n📦 {prod['name']}\n🗺 Район: **{zone_title}**\n📝 Код: `ID-{order_id}`\n\n📥 Скиньте фото и добавьте подпись с адресом.")
+    except Exception as e:
+        bot.send_message(ADMIN_ID, f"⚠️ Ошибка в chk: {e}")
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("ok-"))
+def admin_final_confirm(call):
+    try:
+        data = call.data.split("-")
+        product_id, zone, client_id, client_msg_id, order_id = data, data, int(data), int(data), data
+        prod = PRODUCTS.get(product_id)
+        delivery_data = admin_temp_delivery.get(order_id)
+        if not delivery_data:
+            bot.answer_callback_query(call.id, "Ошибка: сначала отправьте фото!", show_alert=True)
+            return
+        prod["stock"] -= 1
+        try:
+            bot.delete_message(client_id, client_msg_id)
+        except Exception:
+            pass
+        bot.send_photo(chat_id=client_id, photo=delivery_data["photo_id"], caption=f"✅ **Оплата успешно подтверждена!**\n\n🎁 **Ваш товар:**\n\n{delivery_data['text']}")
+        del admin_temp_delivery[order_id]
+        if user_states.get("active_order_for_photo") and user_states["active_order_for_photo"]["order_id"] == order_id:
+            del user_states["active_order_for_photo"]
+        bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=call.message.text + f"\n\n🟢 **ВЫДАНО ВРУЧНУЮ ОПЕРАТОРОМ!** Остаток: {prod['stock']} шт.")
+        bot.answer_callback_query(call.id, "Выдано успешно!", show_alert=True)
+    except Exception as e:
+        bot.send_message(ADMIN_ID, f"⚠️ Ошибка в ok: {e}")
+
+@bot.message_handler(func=lambda msg: msg.text in ["👤 Профиль", "⭐ Отзывы клиентов"])
+def handle_other_buttons(message):
+    bot.send_message(message.chat.id, "⚠️ Вкладка временно на техобслуживании.", parse_mode="Markdown")
+
+@bot.message_handler(func=lambda msg: True)
+def auto_show_menu(message):
+    bot.send_message(message.chat.id, "🌿 Главное меню магазина 👇", reply_markup=get_main_menu())
+
+if __name__ == '__main__':
+    bot.infinity_polling()
